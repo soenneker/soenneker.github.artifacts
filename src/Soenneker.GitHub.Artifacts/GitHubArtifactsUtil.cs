@@ -81,7 +81,8 @@ public sealed class GitHubArtifactsUtil : IGitHubArtifactsUtil
             if (artifactsResponse?.Artifacts is null || artifactsResponse.TotalCount == 0)
                 break;
 
-            _logger.LogDebug("{count} artifacts found", artifactsResponse?.TotalCount);
+            if (_logger.IsEnabled(LogLevel.Debug))
+                _logger.LogDebug("{count} artifacts found", artifactsResponse?.TotalCount);
 
             if (artifactsResponse?.Artifacts != null)
             {
