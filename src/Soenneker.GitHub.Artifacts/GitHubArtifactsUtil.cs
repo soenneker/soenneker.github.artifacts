@@ -38,7 +38,7 @@ public sealed class GitHubArtifactsUtil : IGitHubArtifactsUtil
         List<MinimalRepository> allRepos = await _repositoriesUtil.GetAllForOwner(owner, startAt, endAt, cancellationToken)
                                                         .NoSync();
 
-        var result = new List<Artifact>();
+        List<Artifact>? result = null;
 
         for (var i = 0; i < allRepos.Count; i++)
         {
@@ -52,10 +52,11 @@ public sealed class GitHubArtifactsUtil : IGitHubArtifactsUtil
 
             List<Artifact> artifacts = await GetAllForRepo(owner, repoName, cancellationToken)
                 .NoSync();
-            result.AddRange(artifacts);
+            if (result == null) result = artifacts;
+            else result.AddRange(artifacts);
         }
 
-        return result;
+        return result ?? [];
     }
 
     public async ValueTask<List<Artifact>> GetAllForRepo(string owner, string repo, CancellationToken cancellationToken = default)
@@ -65,13 +66,13 @@ public sealed class GitHubArtifactsUtil : IGitHubArtifactsUtil
         GitHubOpenApiClient client = await _gitHubClientUtil.Get(cancellationToken)
                                                             .NoSync();
 
-        var result = new List<Artifact>();
+        List<Artifact>? result = null;
         var page = 1;
 
+        var endpoint = client.Repos[owner][repo].Actions.Artifacts;
         while (true)
         {
-            ActionsListArtifactsForRepo200Response? artifactsResponse = await client.Repos[owner][repo]
-                                                                  .Actions.Artifacts.GetAsync(requestConfiguration =>
+            ActionsListArtifactsForRepo200Response? artifactsResponse = await endpoint.GetAsync(requestConfiguration =>
                                                                   {
                                                                       requestConfiguration.QueryParameters.Page = page;
                                                                       requestConfiguration.QueryParameters.PerPage = _maximumPerPage;
@@ -86,7 +87,8 @@ public sealed class GitHubArtifactsUtil : IGitHubArtifactsUtil
 
             if (artifactsResponse?.Artifacts != null)
             {
-                result.AddRange(artifactsResponse.Artifacts);
+                if (result == null) result = artifactsResponse.Artifacts;
+                else result.AddRange(artifactsResponse.Artifacts);
             }
 
             if (artifactsResponse?.Artifacts?.Count < _maximumPerPage)
@@ -95,7 +97,7 @@ public sealed class GitHubArtifactsUtil : IGitHubArtifactsUtil
             page++;
         }
 
-        return result;
+        return result ?? [];
     }
 
     public async ValueTask<List<Artifact>> GetAllOlderThan(string owner, string repo, int olderThanDays = 3, CancellationToken cancellationToken = default)
