@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Microsoft.Kiota.Abstractions;
 using Soenneker.Extensions.Task;
 using Soenneker.Extensions.ValueTask;
 using Soenneker.GitHub.Artifacts.Abstract;
@@ -33,7 +34,7 @@ public sealed class GitHubArtifactsUtil : IGitHubArtifactsUtil
     public async ValueTask<List<Artifact>> GetAllForOwner(string owner, DateTimeOffset? startAt = null, DateTimeOffset? endAt = null,
         CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Getting all artifacts for owner ({owner})...", owner);
+        GitHubArtifactsLog.ListOwner(_logger, owner, null);
 
         List<MinimalRepository> allRepos = await _repositoriesUtil.GetAllForOwner(owner, startAt, endAt, cancellationToken)
                                                         .NoSync();
@@ -61,7 +62,7 @@ public sealed class GitHubArtifactsUtil : IGitHubArtifactsUtil
 
     public async ValueTask<List<Artifact>> GetAllForRepo(string owner, string repo, CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Getting all artifacts for repo ({owner}/{repo})...", owner, repo);
+        GitHubArtifactsLog.ListRepository(_logger, owner, repo, null);
 
         GitHubOpenApiClient client = await _gitHubClientUtil.Get(cancellationToken)
                                                             .NoSync();
@@ -70,28 +71,27 @@ public sealed class GitHubArtifactsUtil : IGitHubArtifactsUtil
         var page = 1;
 
         var endpoint = client.Repos[owner][repo].Actions.Artifacts;
+        Action<RequestConfiguration<ArtifactsRequestBuilder.ArtifactsRequestBuilderGetQueryParameters>> configurePage = config =>
+        {
+            config.QueryParameters.Page = page;
+            config.QueryParameters.PerPage = _maximumPerPage;
+        };
+
         while (true)
         {
-            ActionsListArtifactsForRepo200Response? artifactsResponse = await endpoint.GetAsync(requestConfiguration =>
-                                                                  {
-                                                                      requestConfiguration.QueryParameters.Page = page;
-                                                                      requestConfiguration.QueryParameters.PerPage = _maximumPerPage;
-                                                                  }, cancellationToken)
+            ActionsListArtifactsForRepo200Response? artifactsResponse = await endpoint.GetAsync(configurePage, cancellationToken)
                                                                   .NoSync();
 
-            if (artifactsResponse?.Artifacts is null || artifactsResponse.TotalCount == 0)
+            if (artifactsResponse?.Artifacts is not { Count: > 0 } artifacts || artifactsResponse.TotalCount == 0)
                 break;
 
             if (_logger.IsEnabled(LogLevel.Debug))
-                _logger.LogDebug("{count} artifacts found", artifactsResponse?.TotalCount);
+                GitHubArtifactsLog.Count(_logger, artifactsResponse.TotalCount, null);
 
-            if (artifactsResponse?.Artifacts != null)
-            {
-                if (result == null) result = artifactsResponse.Artifacts;
-                else result.AddRange(artifactsResponse.Artifacts);
-            }
+            if (result == null) result = artifacts;
+            else result.AddRange(artifacts);
 
-            if (artifactsResponse?.Artifacts?.Count < _maximumPerPage)
+            if (artifacts.Count < _maximumPerPage || result.Count == artifactsResponse.TotalCount)
                 break;
 
             page++;
@@ -102,29 +102,22 @@ public sealed class GitHubArtifactsUtil : IGitHubArtifactsUtil
 
     public async ValueTask<List<Artifact>> GetAllOlderThan(string owner, string repo, int olderThanDays = 3, CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Getting all artifacts older than {days} days...", olderThanDays);
+        GitHubArtifactsLog.ListOlder(_logger, olderThanDays, null);
 
         List<Artifact> allArtifacts = await GetAllForRepo(owner, repo, cancellationToken)
             .NoSync();
 
-        var results = new List<Artifact>();
-
-        for (var i = 0; i < allArtifacts.Count; i++)
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        int kept = 0;
+        for (int i = 0; i < allArtifacts.Count; i++)
         {
             Artifact artifact = allArtifacts[i];
-
-            if (artifact.CreatedAt == null)
-                continue;
-
-            var ageDays = (int)(DateTimeOffset.UtcNow - artifact.CreatedAt.Value).TotalDays;
-
-            if (ageDays > olderThanDays)
-            {
-                results.Add(artifact);
-            }
+            if (artifact.CreatedAt is { } createdAt && (int)(now - createdAt).TotalDays > olderThanDays)
+                allArtifacts[kept++] = artifact;
         }
 
-        return results;
+        allArtifacts.RemoveRange(kept, allArtifacts.Count - kept);
+        return allArtifacts;
     }
 
     public async ValueTask DeleteOldArtifacts(string owner, string repo, int keepWithinDays = 3, CancellationToken cancellationToken = default)
@@ -143,6 +136,7 @@ public sealed class GitHubArtifactsUtil : IGitHubArtifactsUtil
         GitHubOpenApiClient client = await _gitHubClientUtil.Get(cancellationToken)
                                                             .NoSync();
 
+        ArtifactsRequestBuilder? endpoint = null;
         for (var i = 0; i < artifacts.Count; i++)
         {
             Artifact artifact = artifacts[i];
@@ -153,10 +147,10 @@ public sealed class GitHubArtifactsUtil : IGitHubArtifactsUtil
                 ? (int)(DateTimeOffset.UtcNow - createdAt).TotalDays
                 : null;
 
-            _logger.LogInformation("Deleting artifact {artifactName} ({artifactId}) that's {age} days old...", artifact.Name, artifact.Id, ageDays);
+            GitHubArtifactsLog.Delete(_logger, artifact.Name, artifact.Id, ageDays, null);
 
-            await client.Repos[owner][repositoryName]
-                        .Actions.Artifacts[artifact.Id.Value]
+            endpoint ??= client.Repos[owner][repositoryName].Actions.Artifacts;
+            await endpoint[artifact.Id.Value]
                         .DeleteAsync(cancellationToken: cancellationToken)
                         .NoSync();
 
